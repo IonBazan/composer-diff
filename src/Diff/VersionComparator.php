@@ -5,6 +5,7 @@ namespace IonBazan\ComposerDiff\Diff;
 use Composer\DependencyResolver\Operation\UpdateOperation;
 use Composer\Package\PackageInterface;
 use Composer\Package\Version\VersionParser;
+use IonBazan\ComposerDiff\Lock\PicoLockParser;
 
 class VersionComparator
 {
@@ -37,6 +38,15 @@ class VersionComparator
         }
 
         return VersionParser::isUpgrade($normalizedFrom, $normalizedTo);
+    }
+
+    /**
+     * Types unknown on either side are ignored, as they cannot be compared.
+     */
+    public static function hasTypeDifference(PackageInterface $package, PackageInterface $other): bool
+    {
+        return $package->getType() !== $other->getType()
+            && !in_array(PicoLockParser::UNKNOWN_TYPE, [$package->getType(), $other->getType()], true);
     }
 
     /**

@@ -92,7 +92,23 @@ class VersionComparatorTest extends TestCase
         ];
     }
 
-    private function createPackage(?string $sourceReference, ?string $distReference, ?string $checksum): PackageInterface
+    /**
+     * @testWith [false, "library", "library"]
+     *           [true, "library", "metapackage"]
+     *           [false, "unknown", "metapackage"]
+     *           [false, "metapackage", "unknown"]
+     */
+    public function testHasTypeDifference(bool $expected, string $type, string $otherType): void
+    {
+        $package = $this->createPackage(null, null, null);
+        $package->setType($type);
+        $other = $this->createPackage(null, null, null);
+        $other->setType($otherType);
+
+        $this->assertSame($expected, VersionComparator::hasTypeDifference($package, $other));
+    }
+
+    private function createPackage(?string $sourceReference, ?string $distReference, ?string $checksum): Package
     {
         $package = new Package('a/package-1', '1.0.0.0', '1.0.0');
         $package->setSourceReference($sourceReference);

@@ -238,6 +238,156 @@ class PackageDiffTest extends TestCase
         $this->assertSame($expected, array_map([$this, 'entryToString'], $operations->getArrayCopy()));
     }
 
+    /**
+     * @param string[] $expected
+     *
+     * @dataProvider operationsProvider
+     */
+    public function testPicoLock(array $expected, bool $dev, bool $withPlatform, bool $onlyDirect = false): void
+    {
+        $operations = (new PackageDiff())->getPackageDiff(
+            __DIR__.'/fixtures/base/pico.lock',
+            __DIR__.'/fixtures/target/pico.lock',
+            $dev,
+            $withPlatform,
+            $onlyDirect
+        );
+
+        $this->assertSame($expected, array_map([$this, 'entryToString'], $operations->getArrayCopy()));
+    }
+
+    /**
+     * @testWith ["base", false]
+     *           ["base", true]
+     *           ["target", false]
+     *           ["target", true]
+     */
+    public function testPicoLockIsEquivalentToComposerLock(string $directory, bool $dev): void
+    {
+        $path = __DIR__.'/fixtures/'.$directory;
+
+        $this->assertCount(0, (new PackageDiff())->getPackageDiff($path.'/composer.lock', $path.'/pico.lock', $dev, true, false, false, true));
+        $this->assertCount(0, (new PackageDiff())->getPackageDiff($path.'/pico.lock', $path.'/composer.lock', $dev, true, false, false, true));
+    }
+
+    public function testPicoLockDevPlatformRequirements(): void
+    {
+        $this->prepareLockFiles(['pico.lock' => '1.0'], ['pico.lock' => '1.0']);
+        file_put_contents('composer.json', '{"require": {"php": "^8.2", "a/package": "*"}, "require-dev": {"ext-xdebug": "*", "a/tool": "*"}}');
+        $diff = new PackageDiff();
+
+        $this->assertSame(['install php ^8.2'], array_map([$this, 'entryToString'], $diff->getPackageDiff('HEAD', '', false, true)->getArrayCopy()));
+        $this->assertSame(['install ext-xdebug *'], array_map([$this, 'entryToString'], $diff->getPackageDiff('HEAD', 'pico.lock', true, true)->getArrayCopy()));
+        $this->assertSame([], $diff->getPackageDiff('HEAD', '', true, false)->getArrayCopy());
+    }
+
+    /**
+     * @param array<string, string> $base
+     * @param array<string, string> $target
+     *
+     * @dataProvider lockFilePreferenceProvider
+     */
+    public function testLockFilePreference(string $expected, bool $preferPicoLock, array $base, array $target): void
+    {
+        $this->prepareLockFiles($base, $target);
+
+        $this->assertSame([$expected], array_map([$this, 'entryToString'], (new PackageDiff($preferPicoLock))->getPackageDiff('HEAD', '', false, false)->getArrayCopy()));
+    }
+
+    /**
+     * @return iterable<array<mixed>>
+     */
+    public function lockFilePreferenceProvider(): iterable
+    {
+        $base = ['composer.lock' => '1.0', 'pico.lock' => '3.0'];
+        $target = ['composer.lock' => '2.0', 'pico.lock' => '4.0'];
+
+        return [
+            'both files' => ['update a/package from 1.0 to 2.0', false, $base, $target],
+            'out of sync files with Pico' => ['update a/package from 3.0 to 4.0', true, $base, $target],
+            'only pico.lock' => ['update a/package from 3.0 to 4.0', false, ['pico.lock' => '3.0'], ['pico.lock' => '4.0']],
+            'only composer.lock with Pico' => ['update a/package from 1.0 to 2.0', true, ['composer.lock' => '1.0'], ['composer.lock' => '2.0']],
+            'migration to Pico' => ['update a/package from 1.0 to 4.0', false, ['composer.lock' => '1.0'], ['pico.lock' => '4.0']],
+            'migration from Pico' => ['update a/package from 3.0 to 2.0', true, ['pico.lock' => '3.0'], ['composer.lock' => '2.0']],
+        ];
+    }
+
+    /**
+     * @testWith ["composer.lock", ["MIT"], "HEAD", ""]
+     *           ["composer.lock", ["MIT"], "HEAD:./composer.lock", "composer.lock"]
+     *           ["pico.lock", [], "HEAD:./pico.lock", "pico.lock"]
+     *
+     * @param string[] $licenses
+     */
+    public function testComposerLockIsUsedWithPicoWhenInSync(string $file, array $licenses, string $from, string $to): void
+    {
+        $this->initGit();
+        $this->copyFixtures('base');
+        exec('git add -A && git commit -m "init"');
+        $this->copyFixtures('target');
+
+        $entry = (new PackageDiff(true))->getPackageDiff($from, $to, false, false)[0];
+
+        $this->assertSame('install psr/event-dispatcher 1.0.0', $this->entryToString($entry));
+        $this->assertSame($licenses, $entry->getLicenses(), sprintf('%s should be used', $file));
+    }
+
+    /**
+     * @testWith [{"composer.lock": "{"}, "composer.lock as JSON: Syntax error"]
+     *           [{"pico.lock": "format: 3"}, "pico.lock as pico.lock: Format \"3\" is not supported"]
+     *           [{"composer.lock": "{}", "composer.json": "{"}, "composer.json as JSON: Syntax error"]
+     *
+     * @param array<string, string> $files
+     */
+    public function testInvalidDefaultFile(array $files, string $message): void
+    {
+        $this->prepareLockFiles(['composer.lock' => '1.0'], []);
+
+        foreach ($files as $file => $contents) {
+            file_put_contents($file, $contents);
+        }
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Could not parse '.$message);
+        (new PackageDiff())->getPackageDiff('HEAD', '', false, false);
+    }
+
+    public function testExplicitLockFileIsUsedRegardlessOfPreference(): void
+    {
+        $this->prepareLockFiles(['composer.lock' => '1.0', 'pico.lock' => '3.0'], ['composer.lock' => '2.0', 'pico.lock' => '4.0']);
+
+        $this->assertSame(
+            ['update a/package from 1.0 to 2.0'],
+            array_map([$this, 'entryToString'], (new PackageDiff(true))->getPackageDiff('HEAD:./composer.lock', 'composer.lock', false, false)->getArrayCopy())
+        );
+        $this->assertSame(
+            ['update a/package from 3.0 to 4.0'],
+            array_map([$this, 'entryToString'], (new PackageDiff())->getPackageDiff('HEAD:pico.lock', 'pico.lock', false, false)->getArrayCopy())
+        );
+    }
+
+    /**
+     * @testWith [false, "composer.lock"]
+     *           [true, "pico.lock"]
+     */
+    public function testMissingDefaultLockFile(bool $preferPicoLock, string $file): void
+    {
+        $this->prepareLockFiles(['composer.lock' => '1.0', 'pico.lock' => '1.0'], []);
+        $diff = new PackageDiff($preferPicoLock);
+
+        $this->assertSame(['uninstall a/package 1.0'], array_map([$this, 'entryToString'], $diff->getPackageDiff('HEAD', '', false, false, false, true)->getArrayCopy()));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(sprintf('Could not open file %1$s or find it in git as %1$s:./%1$s: ', $file));
+        $diff->getPackageDiff('HEAD', '', false, false);
+    }
+
+    public function testInvalidPicoLock(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Could not parse '.__DIR__.'/fixtures/invalid-pico/pico.lock as pico.lock: Format "3" is not supported');
+        (new PackageDiff())->getPackageDiff(__DIR__.'/fixtures/invalid-pico/pico.lock', __DIR__.'/fixtures/target/pico.lock', false, false);
+    }
+
     public function testInvalidGitRef(): void
     {
         $diff = new PackageDiff();
@@ -573,7 +723,35 @@ class PackageDiffTest extends TestCase
         return $package;
     }
 
-    private function prepareGit(bool $onlyLock = false, string $subdirectory = ''): void
+    /**
+     * @param array<string, string> $base   package versions, keyed by lock file name
+     * @param array<string, string> $target package versions, keyed by lock file name
+     */
+    private function prepareLockFiles(array $base, array $target): void
+    {
+        $this->initGit();
+
+        foreach ([$base, $target] as $index => $versions) {
+            foreach (glob('*.lock') ?: [] as $file) {
+                unlink($file);
+            }
+
+            foreach ($versions as $file => $version) {
+                file_put_contents($file, sprintf('pico.lock' === $file ? "format: 2\npackages:\n  a/package:\n    version: %s\n" : '{"packages": [{"name": "a/package", "version": "%s"}]}', $version));
+            }
+
+            0 === $index && exec('git add -A && git commit -m "init"');
+        }
+    }
+
+    private function copyFixtures(string $directory): void
+    {
+        foreach (['composer.json', 'composer.lock', 'pico.lock'] as $file) {
+            copy(__DIR__.'/fixtures/'.$directory.'/'.$file, $file);
+        }
+    }
+
+    private function initGit(): void
     {
         $gitDir = __DIR__.'/test-git';
         // Keeps git from falling back to this package's own repository when test-git has no .git yet
@@ -584,7 +762,12 @@ class PackageDiffTest extends TestCase
         exec('git init');
         exec('git config user.name test');
         exec('git config user.email test@example.com');
-        $projectDir = $gitDir.('' !== $subdirectory ? '/'.$subdirectory : '');
+    }
+
+    private function prepareGit(bool $onlyLock = false, string $subdirectory = ''): void
+    {
+        $this->initGit();
+        $projectDir = __DIR__.'/test-git'.('' !== $subdirectory ? '/'.$subdirectory : '');
         @mkdir($projectDir);
         file_put_contents($projectDir.'/composer.lock', file_get_contents(__DIR__.'/fixtures/base/composer.lock'));
         !$onlyLock && file_put_contents($projectDir.'/composer.json', file_get_contents(__DIR__.'/fixtures/base/composer.json'));
