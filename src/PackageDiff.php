@@ -21,6 +21,7 @@ use IonBazan\ComposerDiff\Diff\DiffEntries;
 use IonBazan\ComposerDiff\Diff\DiffEntry;
 use IonBazan\ComposerDiff\Diff\EffectivePlatformPackage;
 use IonBazan\ComposerDiff\Diff\VersionComparator;
+use IonBazan\ComposerDiff\Lock\PicoLockParser;
 use IonBazan\ComposerDiff\Url\GeneratorContainer;
 use IonBazan\ComposerDiff\Url\GitGenerator;
 use IonBazan\ComposerDiff\Url\UrlGenerator;
@@ -28,6 +29,7 @@ use IonBazan\ComposerDiff\Url\UrlGenerator;
 class PackageDiff
 {
     const COMPOSER = 'composer';
+    const PICO = 'pico';
     const EXTENSION_LOCK = '.lock';
     const EXTENSION_JSON = '.json';
     const GIT_SEPARATOR = ':';
@@ -36,9 +38,23 @@ class PackageDiff
     /** @var UrlGenerator */
     protected $urlGenerator;
 
-    public function __construct()
+    /** @var string[] */
+    private $lockFiles = [self::COMPOSER.self::EXTENSION_LOCK, self::PICO.self::EXTENSION_LOCK];
+
+    /** @var PicoLockParser */
+    private $picoLockParser;
+
+    /**
+     * @param bool $preferPicoLock Whether to use pico.lock when both lock files exist, are out of sync and none was requested explicitly
+     */
+    public function __construct(bool $preferPicoLock = false)
     {
         $this->urlGenerator = new GeneratorContainer();
+        $this->picoLockParser = new PicoLockParser();
+
+        if ($preferPicoLock) {
+            $this->lockFiles = array_reverse($this->lockFiles);
+        }
     }
 
     public function setUrlGenerator(UrlGenerator $urlGenerator): void
@@ -97,7 +113,7 @@ class PackageDiff
                 if (
                     $oldPackage->getFullPrettyVersion() !== $newPackage->getFullPrettyVersion()
                     || ($withMetadata && (
-                        $oldPackage->getType() !== $newPackage->getType()
+                        VersionComparator::hasTypeDifference($oldPackage, $newPackage)
                         || null !== VersionComparator::getReferenceDifference($oldPackage, $newPackage, $this->getReferenceFields($newPackage))
                     ))
                 ) {
@@ -275,7 +291,64 @@ class PackageDiff
 
     private function loadPackages(string $path, bool $dev, bool $withPlatform, bool $allowMissingFiles): ArrayRepository
     {
-        return $this->loadPackagesFromArray($this->decode($this->getFileContents($path, true, $allowMissingFiles), $path), $dev, $withPlatform);
+        return $this->loadPackagesFromArray($this->loadLock($path, $allowMissingFiles), $dev, $withPlatform);
+    }
+
+    /**
+     * @return mixed[]
+     */
+    private function loadLock(string $path, bool $allowMissingFiles): array
+    {
+        $contents = $this->getFileContents($path, $this->lockFiles[0], true)
+            ?? $this->getFileContents($path, $this->lockFiles[1], true)
+            ?? $this->getFileContents($path, $this->lockFiles[0], $allowMissingFiles)
+            ?? '{}';
+
+        if (!$this->picoLockParser->supports($contents)) {
+            return $this->decode($contents, $path ?: self::COMPOSER.self::EXTENSION_LOCK);
+        }
+
+        $composerLock = $this->getFileContents($path, self::COMPOSER.self::EXTENSION_LOCK, true);
+
+        // Both files describe the same packages, but composer.lock has more details, e.g. licenses
+        if (null !== $composerLock && $this->picoLockParser->isInSync($contents, $composerLock)) {
+            return $this->decode($composerLock, $path);
+        }
+
+        try {
+            $lock = $this->picoLockParser->parse($contents);
+        } catch (\RuntimeException $e) {
+            throw new \RuntimeException(sprintf('Could not parse %s as pico.lock: %s', $path ?: self::PICO.self::EXTENSION_LOCK, $e->getMessage()));
+        }
+
+        return $lock + $this->getPlatformRequirements($path);
+    }
+
+    /**
+     * Unlike composer.lock, pico.lock does not contain platform requirements of the root package.
+     *
+     * @return array<string, array<string, string>>
+     */
+    private function getPlatformRequirements(string $path): array
+    {
+        $manifest = $this->loadManifest($path);
+        $requirements = [];
+
+        foreach (['platform' => 'require', 'platform-dev' => 'require-dev'] as $lockKey => $key) {
+            $requirements[$lockKey] = array_filter($manifest[$key] ?? [], [PlatformRepository::class, 'isPlatformPackage'], ARRAY_FILTER_USE_KEY);
+        }
+
+        return $requirements;
+    }
+
+    /**
+     * @return mixed[]
+     */
+    private function loadManifest(string $path): array
+    {
+        $file = self::COMPOSER.self::EXTENSION_JSON;
+
+        return $this->decode($this->getFileContents($path, $file, true) ?? '{}', $path ?: $file);
     }
 
     /**
@@ -283,7 +356,7 @@ class PackageDiff
      */
     private function getDirectPackages(string $path): array
     {
-        $data = $this->decode($this->getFileContents($path, false, true), $path);
+        $data = $this->loadManifest($path);
 
         $packages = [];
 
@@ -311,17 +384,13 @@ class PackageDiff
         return $data;
     }
 
-    private function getFileContents(string $path, bool $lockFile, bool $allowMissingFiles): string
+    private function getFileContents(string $path, string $file, bool $allowMissingFiles): ?string
     {
-        $originalPath = $path;
+        $isManifest = self::COMPOSER.self::EXTENSION_JSON === $file;
+        $path = $path ?: $file;
+        $originalPath = $localPath = $path;
 
-        if (empty($path)) {
-            $path = self::COMPOSER.($lockFile ? self::EXTENSION_LOCK : self::EXTENSION_JSON);
-        }
-
-        $localPath = $path;
-
-        if (!$lockFile) {
+        if ($isManifest) {
             $localPath = $this->getJsonPath($localPath);
         }
 
@@ -336,10 +405,10 @@ class PackageDiff
         }
 
         if (false === strpos($originalPath, self::GIT_SEPARATOR)) {
-            $path .= self::GIT_SEPARATOR.self::CURRENT_DIRECTORY.self::COMPOSER.($lockFile ? self::EXTENSION_LOCK : self::EXTENSION_JSON);
+            $path .= self::GIT_SEPARATOR.self::CURRENT_DIRECTORY.$file;
         }
 
-        if (!$lockFile) {
+        if ($isManifest) {
             $path = $this->getJsonPath($path);
         }
 
@@ -351,8 +420,7 @@ class PackageDiff
                 throw new \RuntimeException(sprintf('Could not open file %s or find it in git as %s: %s', $originalPath, $path, trim($process->getErrorOutput())));
             }
 
-            /* @infection-ignore-all False-positive */
-            return '{}';
+            return null;
         }
 
         return $output;
@@ -360,6 +428,9 @@ class PackageDiff
 
     private function getJsonPath(string $path): string
     {
+        /* @infection-ignore-all Equivalent mutant: the cast is only there for PHPStan */
+        $path = (string) preg_replace('{(^|[/\\\\:])pico\.lock$}', '$1composer.lock', $path);
+
         if (self::EXTENSION_LOCK === substr($path, -strlen(self::EXTENSION_LOCK))) {
             return substr($path, 0, -strlen(self::EXTENSION_LOCK)).self::EXTENSION_JSON;
         }

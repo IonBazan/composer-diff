@@ -10,7 +10,7 @@
 [![Downloads](https://img.shields.io/packagist/dt/ion-bazan/composer-diff.svg)](https://packagist.org/packages/ion-bazan/composer-diff)
 [![License](https://img.shields.io/packagist/l/ion-bazan/composer-diff.svg)](https://packagist.org/packages/ion-bazan/composer-diff)
 
-Generates packages changes report in Markdown format by comparing `composer.lock` files. Compares with last-committed changes by default.
+Generates packages changes report in Markdown format by comparing `composer.lock` files. Supports [Pico](#pico) and its `pico.lock` too. Compares with last-committed changes by default.
 
 **Now available as [GitHub Action](https://github.com/marketplace/actions/composer-diff)!**
 
@@ -72,8 +72,8 @@ composer diff --help # Display detailed usage instructions
 
 ## Options
 
- - `--base` (`-b`) - path, URL or git ref to original `composer.lock` file
- - `--target` (`-t`) - path, URL or git ref to modified `composer.lock` file
+ - `--base` (`-b`) - path, URL or git ref to original `composer.lock` or `pico.lock` file - default: `HEAD`
+ - `--target` (`-t`) - path, URL or git ref to modified `composer.lock` or `pico.lock` file - default: lock file in current directory
  - `--no-dev` - ignore dev dependencies (`require-dev`)
  - `--no-prod` - ignore prod dependencies (`require`)
  - `--direct` (`-D`) - only show direct dependencies
@@ -85,7 +85,7 @@ composer diff --help # Display detailed usage instructions
  - `--gitlab-domains` - custom gitlab domains for compare/release URLs - default: use composer config
  - `--filter` - limit output to packages matching the given glob pattern (e.g. `symfony/*`); can be specified multiple times
  - `--sort` - sort packages alphabetically by name; use `--sort=operation` to group by operation type (installs, upgrades, downgrades, removals)
- - `--allow-missing` - treat missing `composer.lock` files as empty (all target packages reported as new installs)
+ - `--allow-missing` - treat missing lock files as empty (all target packages reported as new installs)
  
 ## Advanced usage
 
@@ -151,6 +151,26 @@ With `--with-platform`, changes in the [effective platform requirements](#platfo
 By default, only packages whose version changed are reported. With `--with-metadata`, a package whose version is the same is also reported as `Changed` if its type, source reference or dist reference differs (and for Drupal packages, its dist checksum). The differing value is shown next to the version, for example `1.0.0 (ref: abc1234)` or `1.0.0 [type: metapackage]`. The JSON and CSV formats show them in [separate fields](docs/formatters.md#json-json) instead, so the versions stay plain. Without this option, none of these are shown, even next to packages with a different version.
 
 These changes count as changes with `--strict` too (flags `2` or `4`), but only when `--with-metadata` is used, so existing `--strict` runs are not affected.
+
+### Pico
+
+This plugin also works with [Pico](https://picophp.dev). Install it with `pico require --dev` or `pico global require` and use it the same way:
+
+```shell script
+pico diff # Compare current lock file with the last commit
+composer diff HEAD:./pico.lock pico.lock # Compare specific files, works with both tools
+```
+
+Unless you pass a path to a specific file, the lock file is chosen separately for base and target, so you can also compare changes made while migrating between the tools:
+
+- `composer diff` uses `composer.lock`, or `pico.lock` if it does not exist.
+- `pico diff` uses `composer.lock` if it is in sync with `pico.lock` or if there is no `pico.lock`, and `pico.lock` otherwise.
+
+`pico.lock` holds less information than `composer.lock`. When it is used:
+
+- `--with-licenses` does not show any licenses. Set `composer-lock: true` in `pico.config.yaml` to make Pico write `composer.lock` too.
+- `--with-metadata` does not report package type changes.
+- `--with-platform` and `--direct` read your project's own requirements from the `composer.json` next to it.
 
 ## Extensions
 

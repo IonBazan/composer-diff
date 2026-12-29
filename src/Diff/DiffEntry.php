@@ -338,7 +338,7 @@ class DiffEntry
     {
         return $this->withMetadata
             && $this->operation instanceof UpdateOperation
-            && $this->operation->getInitialPackage()->getType() !== $this->operation->getTargetPackage()->getType();
+            && VersionComparator::hasTypeDifference($this->operation->getInitialPackage(), $this->operation->getTargetPackage());
     }
 
     private function determineType(): string

@@ -8,6 +8,8 @@ use IonBazan\ComposerDiff\PackageDiff;
 
 class CommandProvider implements BaseCommandProvider
 {
+    const PICO_RUNTIME_CLASS = 'Pico\Bridge\ComposerHost';
+
     /**
      * @var Composer
      */
@@ -26,6 +28,6 @@ class CommandProvider implements BaseCommandProvider
      */
     public function getCommands()
     {
-        return [new DiffCommand(new PackageDiff(), $this->composer->getConfig()->get('gitlab-domains'), $this->composer)];
+        return [new DiffCommand(new PackageDiff(class_exists(self::PICO_RUNTIME_CLASS)), $this->composer->getConfig()->get('gitlab-domains'), $this->composer)];
     }
 }

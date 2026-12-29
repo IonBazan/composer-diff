@@ -56,11 +56,11 @@ class DiffCommand extends BaseCommand
     protected function configure(): void
     {
         $this->setName('diff')
-            ->setDescription('Compares composer.lock files and shows package changes')
-            ->addArgument('base', InputArgument::OPTIONAL, 'Base (original) composer.lock file path or git ref')
-            ->addArgument('target', InputArgument::OPTIONAL, 'Target (modified) composer.lock file path or git ref')
-            ->addOption('base', 'b', InputOption::VALUE_REQUIRED, 'Base (original) composer.lock file path or git ref', 'HEAD:./composer.lock')
-            ->addOption('target', 't', InputOption::VALUE_REQUIRED, 'Target (modified) composer.lock file path or git ref', 'composer.lock')
+            ->setDescription('Compares composer.lock or pico.lock files and shows package changes')
+            ->addArgument('base', InputArgument::OPTIONAL, 'Base (original) lock file path or git ref')
+            ->addArgument('target', InputArgument::OPTIONAL, 'Target (modified) lock file path or git ref')
+            ->addOption('base', 'b', InputOption::VALUE_REQUIRED, 'Base (original) lock file path or git ref', 'HEAD')
+            ->addOption('target', 't', InputOption::VALUE_REQUIRED, 'Target (modified) lock file path or git ref (current lock file by default)')
             ->addOption('no-dev', null, InputOption::VALUE_NONE, 'Ignore dev dependencies')
             ->addOption('no-prod', null, InputOption::VALUE_NONE, 'Ignore prod dependencies')
             ->addOption('direct', 'D', InputOption::VALUE_NONE, 'Restricts the list of packages to your direct dependencies')
@@ -73,7 +73,7 @@ class DiffCommand extends BaseCommand
             ->addOption('filter', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Limit output to packages matching given glob pattern(s)', [])
             ->addOption('sort', null, InputOption::VALUE_OPTIONAL, 'Sort packages by "name" or "operation"', false)
             ->addOption('strict', 's', InputOption::VALUE_NONE, 'Return non-zero exit code if there are any changes')
-            ->addOption('allow-missing', null, InputOption::VALUE_NONE, 'Treat missing composer.lock files as empty (useful for new projects/directories)')
+            ->addOption('allow-missing', null, InputOption::VALUE_NONE, 'Treat missing lock files as empty (useful for new projects/directories)')
             ->setHelp(<<<'EOF'
 The <info>%command.name%</info> command displays all dependency changes between two <comment>composer.lock</comment> files.
 
@@ -96,7 +96,12 @@ You can also use more verbose syntax for <info>base</info> and <info>target</inf
 To compare files in specific path, use following syntax:
 
     <info>%command.full_name% master:subdirectory/composer.lock /path/to/another/composer.lock</info>
-    
+
+Projects using <info>Pico</info> are supported too. <comment>pico.lock</comment> is used when there is no <comment>composer.lock</comment>. If both exist, <comment>composer.lock</comment> is preferred,
+unless you run this command with Pico and they are out of sync. Pass the file path to choose one explicitly:
+
+    <info>%command.full_name% HEAD:./pico.lock pico.lock</info>
+
 By default, <info>platform</info> dependencies are hidden. Add <info>--with-platform</info> option to include them in the report.
 Your own platform requirements are listed as they are, and <comment>(effective)</comment> rows show the range required by all locked packages together:
  
@@ -161,7 +166,7 @@ EOF
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $base = $input->getArgument('base') ?? $input->getOption('base');
-        $target = $input->getArgument('target') ?? $input->getOption('target');
+        $target = $input->getArgument('target') ?? $input->getOption('target') ?? '';
         $onlyDirect = $input->getOption('direct');
         $withPlatform = $input->getOption('with-platform');
         $withUrls = $input->getOption('with-links');

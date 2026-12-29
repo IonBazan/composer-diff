@@ -278,6 +278,26 @@ OUTPUT
         $this->assertStringNotContainsString('twig/twig', $output);
     }
 
+    /**
+     * @testWith ["HEAD", "", []]
+     *           ["a", "b", {"--base": "a", "--target": "b"}]
+     *           ["a", "b", {"base": "a", "target": "b", "--base": "c", "--target": "d"}]
+     *
+     * @param array<string, string> $input
+     */
+    public function testBaseAndTarget(string $base, string $target, array $input): void
+    {
+        $diff = $this->getMockBuilder(PackageDiff::class)->getMock();
+        $command = new DiffCommand($diff);
+        $command->setApplication($this->getComposerApplication());
+        $diff->expects($this->exactly(2))
+            ->method('getPackageDiff')
+            ->with($base, $target)
+            ->willReturn(new DiffEntries([]));
+
+        $this->assertSame(0, (new CommandTester($command))->execute($input));
+    }
+
     public function testAllowMissingOption(): void
     {
         $diff = $this->getMockBuilder(PackageDiff::class)->getMock();
